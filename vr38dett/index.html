@@ -57,6 +57,14 @@ input[type=range]{width:100%;accent-color:var(--g)}
 body.fslock{overflow:hidden}
 .big.fs .hint,.big:fullscreen .hint{bottom:58px}
 @supports(padding:max(0px)){.big.fs .fsb,.big:fullscreen .fsb{bottom:max(10px,env(safe-area-inset-bottom))}}
+.qzp{position:absolute;left:12px;top:12px;width:min(440px,calc(100% - 24px));background:#fff;border:1px solid var(--line);border-radius:14px;padding:12px;box-shadow:0 6px 24px rgba(15,56,44,.18);z-index:5}
+.qzp[hidden]{display:none}
+.qzp p{margin:0 0 8px;font-size:13px;line-height:1.5}
+.qzopts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.qzopts button{text-align:left;min-height:44px;padding:6px 12px;font-size:13px}
+.qzopts button.ok{background:#1f9d55;color:#fff;border-color:#1f9d55}
+.qzopts button.ng{background:#d64545;color:#fff;border-color:#d64545}
+.qzp .row{margin-top:10px}
 </style>
 </head>
 <body>
@@ -68,6 +76,7 @@ body.fslock{overflow:hidden}
 <main>
   <div class="tile big"><canvas id="view"></canvas><div id="load">モデルを読み込み中…</div>
     <div class="pick" id="pick"></div>
+    <div class="qzp" id="qzp" hidden></div>
     <div class="hint">部品をクリックすると名前が出ます</div><button class="fsb pp" id="fspp" type="button" aria-label="再生・一時停止">一時停止</button><button class="fsb" id="fsbtn" type="button" aria-label="全画面表示">⛶ 全画面</button></div>
   <div class="tile g">
     <p class="lab">CRANK ANGLE</p>
@@ -84,6 +93,7 @@ body.fslock{overflow:hidden}
       <button id="xray">外側を透かす</button>
       <button data-v="iso">ななめ</button><button data-v="front">前</button>
       <button data-v="ex">右から</button><button data-v="in">左から</button><button data-v="top">上</button>
+      <button id="qzstart" type="button">パーツ名クイズ</button>
     </div>
   </div>
   <div class="tile">
@@ -203,7 +213,65 @@ cv.addEventListener('pointerdown',e=>down=[e.clientX,e.clientY]);
 cv.addEventListener('pointerup',e=>{if(!down||Math.hypot(e.clientX-down[0],e.clientY-down[1])>4||!root)return;
   const r=cv.getBoundingClientRect();rc.setFromCamera({x:(e.clientX-r.left)/r.width*2-1,y:-(e.clientY-r.top)/r.height*2+1},C);
   const hit=rc.intersectObject(root,true).find(h=>h.object.visible&&h.object.material.opacity>0.5);
-  if(hit){let o=hit.object;while(o.parent&&!GROUPS[o.name])o=o.parent;pk.textContent=o.name.replace(/_\d+$/,'');pk.style.display='block'}else pk.style.display='none'});
+  if(hit&&!window.__qzOn){let o=hit.object;while(o.parent&&!GROUPS[o.name])o=o.parent;pk.textContent=o.name.replace(/_\d+$/,'');pk.style.display='block'}else pk.style.display='none'});
+
+// パーツ名クイズ：光っている部品の名前を4択で当てる（ほかの部品はうすくなる）
+(function(){
+const N=10,btn=document.getElementById('qzstart'),panel=document.getElementById('qzp'),xrb=document.getElementById('xray');
+const nm=o=>o.name.replace(/_\d+$/,'');
+let st=null;
+const shuf=a=>{a=[...a];for(let i=a.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[a[i],a[j]]=[a[j],a[i]]}return a};
+function candidates(){const out=[];
+  Object.entries(byGroup).forEach(([g,arr])=>arr.forEach(o=>{if(!o.visible)return;
+    const d=new THREE.Box3().setFromObject(o).getSize(new THREE.Vector3()).length();
+    if(d>=size*0.05)out.push({o,g,label:nm(o)})}));
+  return out}
+function ghost(target){
+  root.traverse(m=>{if(!m.isMesh)return;let mine=false;for(let p=m;p;p=p.parent)if(p===target){mine=true;break}
+    const mt=m.material;
+    if(mine){mt.transparent=m.userData.tr;mt.opacity=m.userData.op;mt.depthWrite=true;
+      if(!m.userData.qe){m.userData.qe=[mt.emissive.clone(),mt.emissiveIntensity]}mt.emissive.setHex(0xff5a1a);mt.emissiveIntensity=0.55}
+    else{mt.transparent=true;mt.opacity=0.08;mt.depthWrite=false;
+      if(m.userData.qe){mt.emissive.copy(m.userData.qe[0]);mt.emissiveIntensity=m.userData.qe[1]}}});
+  const c=new THREE.Box3().setFromObject(target).getCenter(new THREE.Vector3()).sub(ctl.target);C.position.add(c);ctl.target.add(c)}
+function restore(){
+  root.traverse(m=>{if(!m.isMesh)return;const mt=m.material;mt.transparent=m.userData.tr;mt.opacity=m.userData.op;mt.depthWrite=true;
+    if(m.userData.qe){mt.emissive.copy(m.userData.qe[0]);mt.emissiveIntensity=m.userData.qe[1]}});
+  if(xr){xrb.click();xrb.click()}}
+function stop(){st=null;window.__qzOn=false;panel.hidden=true;xrb.disabled=false;if(root){restore();setView('iso')}}
+function el(t,txt,cls){const e=document.createElement(t);if(txt!=null)e.textContent=txt;if(cls)e.className=cls;return e}
+function start(){
+  if(!root)return;
+  const c=candidates(),labels=[...new Set(c.map(x=>x.label))];
+  if(labels.length<4){panel.hidden=false;panel.replaceChildren(el('p','このエンジンは、クイズに使える部品がまだ足りません'),(()=>{const b=el('button','とじる');b.onclick=stop;return b})());return}
+  const qs=shuf(labels).slice(0,N).map(label=>{
+    const pick=shuf(c.filter(x=>x.label===label))[0];
+    const same=shuf([...new Set(c.filter(x=>x.g===pick.g&&x.label!==label).map(x=>x.label))]).slice(0,2);
+    const rest=shuf(labels.filter(l=>l!==label&&!same.includes(l)));
+    const wrong=[...same,...rest].slice(0,3);
+    return{o:pick.o,label,opts:shuf([label,...wrong])}});
+  st={qs,i:0,score:0,miss:[]};window.__qzOn=true;xrb.disabled=true;
+  document.getElementById('pick').style.display='none';
+  show()}
+function show(){
+  panel.hidden=false;
+  if(st.i>=st.qs.length){
+    restore();setView('iso');
+    const kids=[el('p',`結果：${st.qs.length}問中 ${st.score}問正解`)];
+    if(st.miss.length)kids.push(el('p','まちがえた部品：'+st.miss.join('、')));
+    const row=el('div',null,'row'),again=el('button','もう一度'),quit=el('button','とじる');
+    again.onclick=()=>{stop();start()};quit.onclick=stop;row.append(again,quit);kids.push(row);panel.replaceChildren(...kids);return}
+  const q=st.qs[st.i];ghost(q.o);
+  const opts=el('div',null,'qzopts');
+  q.opts.forEach(t=>{const b=el('button',t);b.type='button';b.onclick=()=>{
+    opts.querySelectorAll('button').forEach(x=>{x.disabled=true;if(x.textContent===q.label)x.classList.add('ok')});
+    if(t===q.label)st.score++;else{b.classList.add('ng');st.miss.push(q.label)}
+    const next=el('button',st.i+1>=st.qs.length?'結果を見る':'次へ');next.type='button';next.onclick=()=>{st.i++;show()};
+    row.prepend(next)};opts.append(b)});
+  const row=el('div',null,'row'),quit=el('button','やめる');quit.type='button';quit.onclick=stop;row.append(quit);
+  panel.replaceChildren(el('p',`第${st.i+1}/${st.qs.length}問　光っている部品の名前は？（ドラッグで回して探せます）`),opts,row)}
+btn.onclick=()=>{if(st)stop();else start()};
+})();
 
 const cyEl=document.getElementById('cyls');const ST=['燃焼','排気','吸入','圧縮'],COLS=['#ff4a10','#8a847a','#2a74ff','#f0c010'];
 for(let c=1;c<=6;c++){const d=document.createElement('div');d.className='cy';d.innerHTML=`<b>${c}番</b><span></span>`;cyEl.append(d)}
